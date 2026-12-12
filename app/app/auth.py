@@ -124,6 +124,14 @@ def require_user(
     return user
 
 
+def require_admin(user: User = Depends(require_user)) -> User:
+    """The role check happens here, on the server, for every admin route."""
+    if not user.is_admin:
+        log.warning("forbidden: user_id=%s role=%s tried an admin action", user.id, user.role)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin role required")
+    return user
+
+
 # ---------- routes ----------
 
 

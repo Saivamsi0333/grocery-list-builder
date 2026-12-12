@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from . import auth
+from . import admin, auth
 from .config import get_settings
 from .db import check_db, init_db
 
@@ -27,6 +27,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Grocery List Builder", lifespan=lifespan)
 app.include_router(auth.router)
+app.include_router(admin.router)
 
 
 @app.get("/healthz")
