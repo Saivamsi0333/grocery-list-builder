@@ -1,0 +1,258 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Grocery List Builder - compute layer. App host (public subnet, FastAPI web
+  app, also the NAT instance for the private subnets) and the vLLM server
+  (private subnet, CPU inference with a small open-weight model). Shell access
+  to both is via SSM Session Manager; no SSH ports are opened.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: grocery
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Amazon Linux 2023 (x86_64), resolved at deploy time.
+  AppInstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small]
+  VllmInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues: [m7i-flex.large, c7i-flex.large]
+    Description: Free-tier eligible; m7i-flex.large has 8 GiB RAM for model + KV cache.
+  VllmVolumeSize:
+    Type: Number
+    Default: 20
+    Description: GiB of gp3 for the Docker image and model weights.
+  VllmImage:
+    Type: String
+    Default: vllm/vllm-openai-cpu:latest
+    Description: Pin a specific tag once you have a version that works.
+  ModelId:
+    Type: String
+    Default: Qwen/Qwen2.5-1.5B-Instruct
+    Description: Hugging Face model id. Qwen/Qwen2.5-0.5B-Instruct is faster but weaker.
+  MaxModelLen:
+    Type: Number
+    Default: 4096
+  KvCacheGiB:
+    Type: Number
+    Default: 2
+    Description: VLLM_CPU_KVCACHE_SPACE in GiB.
+
+Resources:
+  # ---------- IAM ----------
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-app-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !ImportValue {"Fn::Sub": "${ProjectName}-DbSecretArn"}
+                  - !ImportValue {"Fn::Sub": "${ProjectName}-VllmKeyArn"}
+                  - !ImportValue {"Fn::Sub": "${ProjectName}-SessionSecretArn"}
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref AppRole]
+
+  VllmRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-vllm-key
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !ImportValue {"Fn::Sub": "${ProjectName}-VllmKeyArn"}
+
+  VllmInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref VllmRole]
+
+  # ---------- App host (public) ----------
+  AppInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref AppInstanceType
+      IamInstanceProfile: !Ref AppInstanceProfile
+      SubnetId: !ImportValue {"Fn::Sub": "${ProjectName}-PublicSubnetId"}
+      SecurityGroupIds:
+        - !ImportValue {"Fn::Sub": "${ProjectName}-AppSgId"}
+      SourceDestCheck: false        # required to forward traffic as a NAT instance
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 10, VolumeType: gp3, Encrypted: true}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-app"}]
+      UserData:
+        Fn::Base64:
+          Fn::Sub:
+            - |
+              #!/bin/bash
+              set -euxo pipefail
+              VPC_CIDR="${VpcCidr}"
+
+              # --- 1. NAT instance for the private subnets ---
+              dnf install -y iptables-services
+              echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-nat.conf
+              sysctl --system
+              IFACE=$(ip route show default | awk '{print $5; exit}')
+              systemctl enable iptables
+              iptables -F
+              iptables -t nat -F
+              iptables -t nat -A POSTROUTING -o "$IFACE" -s "$VPC_CIDR" -j MASQUERADE
+              iptables-save > /etc/sysconfig/iptables
+              systemctl restart iptables
+
+              # --- 2. Docker + compose plugin + git ---
+              dnf install -y docker git
+              mkdir -p /usr/local/lib/docker/cli-plugins
+              curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64" \
+                -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+              # Docker sets FORWARD policy to DROP; keep NAT forwarding working.
+              mkdir -p /etc/systemd/system/docker.service.d
+              cat > /etc/systemd/system/docker.service.d/nat.conf <<EOT
+              [Service]
+              ExecStartPost=/usr/sbin/iptables -I DOCKER-USER -s $VPC_CIDR -j ACCEPT
+              ExecStartPost=/usr/sbin/iptables -I DOCKER-USER -d $VPC_CIDR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+              EOT
+              systemctl daemon-reload
+              systemctl enable --now docker
+              usermod -aG docker ec2-user || true
+              usermod -aG docker ssm-user || true
+
+              # --- 3. Non-secret app settings (secrets are read at runtime by ARN) ---
+              mkdir -p /etc/grocery
+              cat > /etc/grocery/app.env <<EOT
+              AWS_REGION=${AWS::Region}
+              DB_HOST=${DbHost}
+              DB_PORT=${DbPort}
+              DB_NAME=${DbName}
+              DB_SECRET_ARN=${DbSecretArn}
+              VLLM_BASE_URL=http://${VllmIp}:8000/v1
+              VLLM_MODEL=${ModelId}
+              VLLM_API_KEY_SECRET_ARN=${VllmKeyArn}
+              SESSION_SECRET_ARN=${SessionArn}
+              EOT
+              chmod 644 /etc/grocery/app.env
+            - VpcCidr: !ImportValue {"Fn::Sub": "${ProjectName}-VpcCidr"}
+              DbHost: !ImportValue {"Fn::Sub": "${ProjectName}-DbEndpoint"}
+              DbPort: !ImportValue {"Fn::Sub": "${ProjectName}-DbPort"}
+              DbName: !ImportValue {"Fn::Sub": "${ProjectName}-DbName"}
+              DbSecretArn: !ImportValue {"Fn::Sub": "${ProjectName}-DbSecretArn"}
+              VllmKeyArn: !ImportValue {"Fn::Sub": "${ProjectName}-VllmKeyArn"}
+              SessionArn: !ImportValue {"Fn::Sub": "${ProjectName}-SessionSecretArn"}
+              VllmIp: !GetAtt VllmInterface.PrimaryPrivateIpAddress
+
+  # Private subnets send internet-bound traffic (Docker Hub, Hugging Face,
+  # SSM, Secrets Manager) through the app host.
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !ImportValue {"Fn::Sub": "${ProjectName}-PrivateRouteTableId"}
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref AppInstance
+
+  # ---------- vLLM server (private) ----------
+  # A separate ENI gives the vLLM host a fixed private IP that the app host's
+  # user data can reference before the vLLM instance exists.
+  VllmInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !ImportValue {"Fn::Sub": "${ProjectName}-PrivateSubnetAId"}
+      GroupSet:
+        - !ImportValue {"Fn::Sub": "${ProjectName}-VllmSgId"}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vllm-eni"}]
+
+  VllmInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PrivateDefaultRoute
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref VllmInstanceType
+      IamInstanceProfile: !Ref VllmInstanceProfile
+      NetworkInterfaces:
+        - NetworkInterfaceId: !Ref VllmInterface
+          DeviceIndex: "0"
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: !Ref VllmVolumeSize, VolumeType: gp3, Encrypted: true}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vllm"}]
+      UserData:
+        Fn::Base64:
+          Fn::Sub:
+            - |
+              #!/bin/bash
+              set -euxo pipefail
+
+              # Wait until the NAT instance forwards traffic.
+              for i in $(seq 1 60); do
+                curl -fsS --max-time 5 https://registry-1.docker.io/v2/ -o /dev/null -w "%{http_code}" && break || true
+                curl -sS --max-time 5 https://huggingface.co -o /dev/null && break || true
+                sleep 10
+              done
+
+              dnf install -y docker
+              systemctl enable --now docker
+
+              API_KEY=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+                --secret-id "${VllmKeyArn}" --query SecretString --output text)
+              install -m 600 /dev/null /etc/vllm.env
+              cat > /etc/vllm.env <<EOT
+              VLLM_API_KEY=$API_KEY
+              VLLM_CPU_KVCACHE_SPACE=${KvCacheGiB}
+              EOT
+
+              mkdir -p /opt/hf-cache
+              docker pull ${VllmImage}
+              docker run -d --name vllm --restart unless-stopped \
+                --env-file /etc/vllm.env \
+                --security-opt seccomp=unconfined --cap-add SYS_NICE --shm-size=2g \
+                -v /opt/hf-cache:/root/.cache/huggingface \
+                -p 8000:8000 \
+                ${VllmImage} \
+                --model ${ModelId} --served-model-name ${ModelId} \
+                --dtype bfloat16 --max-model-len ${MaxModelLen}
+            - VllmKeyArn: !ImportValue {"Fn::Sub": "${ProjectName}-VllmKeyArn"}
+
+Outputs:
+  AppPublicIp:
+    Value: !GetAtt AppInstance.PublicIp
+  AppUrl:
+    Value: !Sub "http://${AppInstance.PublicIp}"
+  AppInstanceId:
+    Value: !Ref AppInstance
+  VllmInstanceId:
+    Value: !Ref VllmInstance
+  VllmPrivateUrl:
+    Description: Reachable only from the app host
+    Value: !Sub "http://${VllmInterface.PrimaryPrivateIpAddress}:8000/v1"

@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Grocery List Builder - PostgreSQL on RDS (free-tier class) in the private
+  subnets, plus the application secrets. The DB master password is generated
+  and stored by RDS in Secrets Manager, so no password is ever typed into a
+  template, parameter file or the Git repository.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: grocery
+  DBInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    AllowedValues: [db.t4g.micro, db.t3.micro]
+  DBName:
+    Type: String
+    Default: grocery
+  DBUsername:
+    Type: String
+    Default: grocery_admin
+  DBAllocatedStorage:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 20
+  EngineVersion:
+    Type: String
+    Default: "16"
+    Description: Major PostgreSQL version; RDS picks the current default minor.
+
+Resources:
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for the grocery database
+      SubnetIds:
+        - !ImportValue {"Fn::Sub": "${ProjectName}-PrivateSubnetAId"}
+        - !ImportValue {"Fn::Sub": "${ProjectName}-PrivateSubnetBId"}
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete          # student project: no final snapshot charges
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub "${ProjectName}-db"
+      Engine: postgres
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: !Ref DBAllocatedStorage
+      StorageType: gp2
+      StorageEncrypted: true
+      DBName: !Ref DBName
+      MasterUsername: !Ref DBUsername
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !ImportValue {"Fn::Sub": "${ProjectName}-DbSgId"}
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+
+  # Shared secret the app sends as "Authorization: Bearer ..." to vLLM.
+  VllmApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: API key required by the private vLLM server
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+
+  # Key used by the app to sign session cookies.
+  SessionSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Session signing key for the FastAPI app
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+Outputs:
+  DBEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export: {Name: !Sub "${ProjectName}-DbEndpoint"}
+  DBPort:
+    Value: !GetAtt Database.Endpoint.Port
+    Export: {Name: !Sub "${ProjectName}-DbPort"}
+  DBName:
+    Value: !Ref DBName
+    Export: {Name: !Sub "${ProjectName}-DbName"}
+  DBMasterSecretArn:
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+    Export: {Name: !Sub "${ProjectName}-DbSecretArn"}
+  VllmApiKeySecretArn:
+    Value: !Ref VllmApiKeySecret
+    Export: {Name: !Sub "${ProjectName}-VllmKeyArn"}
+  SessionSecretArn:
+    Value: !Ref SessionSecret
+    Export: {Name: !Sub "${ProjectName}-SessionSecretArn"}
