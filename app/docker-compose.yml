@@ -1,0 +1,20 @@
+# Run on the app host:
+#   sudo docker compose --env-file /etc/grocery/app.env up -d --build
+# /etc/grocery/app.env is written by infra/cloudformation/03-compute.yaml and
+# contains only non-secret settings and Secrets Manager ARNs. The container
+# reads the secret values with the instance role (IMDSv2).
+services:
+  app:
+    build: .
+    image: grocery-app
+    restart: unless-stopped
+    env_file:
+      - ${APP_ENV_FILE:-/etc/grocery/app.env}
+    ports:
+      - "80:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
