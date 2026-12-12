@@ -31,6 +31,7 @@ class Settings:
     database_url: str | None
     db_host: str | None
     db_port: int
+    db_sslmode: str
     db_name: str | None
     db_secret_arn: str | None
     # vLLM OpenAI-compatible server (private subnet).
@@ -114,6 +115,8 @@ def load_settings() -> Settings:
         database_url=database_url,
         db_host=db_host,
         db_port=int(env.get("DB_PORT", "").strip() or 5432),
+        # RDS for PostgreSQL 15+ rejects unencrypted connections (rds.force_ssl=1).
+        db_sslmode=env.get("DB_SSLMODE", "").strip() or "require",
         db_name=db_name,
         db_secret_arn=db_secret_arn,
         vllm_base_url=_require("VLLM_BASE_URL").rstrip("/"),
