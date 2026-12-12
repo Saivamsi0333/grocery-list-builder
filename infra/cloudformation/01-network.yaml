@@ -1,0 +1,193 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Grocery List Builder - network layer. One VPC with a public subnet (app host)
+  and two private subnets (vLLM server and RDS). No NAT gateway: the app host in
+  03-compute.yaml acts as a NAT instance, and the private route table is pointed
+  at it there. This keeps the monthly bill near zero.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: grocery
+    Description: Prefix used for resource names and exports.
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+  PublicSubnetCidr:
+    Type: String
+    Default: 10.0.0.0/24
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.10.0/24
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.0.11.0/24
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vpc"}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-igw"}]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetCidr
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-public-a"}]
+
+  # Both private subnets are needed because an RDS subnet group must span two AZs.
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-a"}]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-b"}]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-public-rt"}]
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # Private route table has no default route here. 03-compute.yaml adds
+  # 0.0.0.0/0 -> app host network interface (NAT instance).
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-rt"}]
+
+  PrivateSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # Free gateway endpoint so private hosts can reach S3 without the NAT.
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref PrivateRouteTable]
+
+  # ---------- Security groups ----------
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App host - public HTTP, and NAT traffic from inside the VPC
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: Public web UI
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: Private subnets egress through the NAT instance
+          IpProtocol: "-1"
+          CidrIp: !Ref VpcCidr
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-app-sg"}]
+
+  VllmSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: vLLM server - port 8000 from the app host only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: OpenAI-compatible API from the app host
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vllm-sg"}]
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL - port 5432 from the app host only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: PostgreSQL from the app host
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-db-sg"}]
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+    Export: {Name: !Sub "${ProjectName}-VpcId"}
+  VpcCidr:
+    Value: !Ref VpcCidr
+    Export: {Name: !Sub "${ProjectName}-VpcCidr"}
+  PublicSubnetId:
+    Value: !Ref PublicSubnet
+    Export: {Name: !Sub "${ProjectName}-PublicSubnetId"}
+  PrivateSubnetAId:
+    Value: !Ref PrivateSubnetA
+    Export: {Name: !Sub "${ProjectName}-PrivateSubnetAId"}
+  PrivateSubnetBId:
+    Value: !Ref PrivateSubnetB
+    Export: {Name: !Sub "${ProjectName}-PrivateSubnetBId"}
+  PrivateRouteTableId:
+    Value: !Ref PrivateRouteTable
+    Export: {Name: !Sub "${ProjectName}-PrivateRouteTableId"}
+  AppSecurityGroupId:
+    Value: !Ref AppSecurityGroup
+    Export: {Name: !Sub "${ProjectName}-AppSgId"}
+  VllmSecurityGroupId:
+    Value: !Ref VllmSecurityGroup
+    Export: {Name: !Sub "${ProjectName}-VllmSgId"}
+  DatabaseSecurityGroupId:
+    Value: !Ref DatabaseSecurityGroup
+    Export: {Name: !Sub "${ProjectName}-DbSgId"}
