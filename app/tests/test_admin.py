@@ -70,12 +70,16 @@ def test_deleting_user_ends_sessions_and_logins(make_client, admin_client, alice
         json={"title": "Week", "items": [{"aisle": "Produce", "name": "Garlic"}]},
     ).json()
     alice_id = alice_client.get("/api/me").json()["id"]
+    phone = make_client()  # a second, separate session (another browser or device)
+    assert login(phone, ALICE).status_code == 200
+    assert phone.get(f"/api/lists/{saved['id']}").status_code == 200
 
     assert admin_client.delete(f"/api/admin/users/{alice_id}").status_code == 204
 
-    # Her browser that is still signed in loses access immediately...
-    assert alice_client.get(f"/api/lists/{saved['id']}").status_code == 401
-    assert alice_client.post("/api/lists/generate", json={"recipes_text": "x"}).status_code == 401
+    # Both of her signed-in sessions lose access immediately...
+    for client in (alice_client, phone):
+        assert client.get(f"/api/lists/{saved['id']}").status_code == 401
+        assert client.post("/api/lists/generate", json={"recipes_text": "x"}).status_code == 401
     # ...a fresh login with the old credentials fails...
     assert login(make_client(), ALICE).status_code == 401
     # ...and her sessions and lists are gone from the database.
