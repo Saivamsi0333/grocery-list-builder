@@ -17,3 +17,4 @@ ignore = ["B008"]  # FastAPI's Depends() in argument defaults
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
