@@ -95,6 +95,9 @@ def user_from_request(request: Request, db: Session, settings: Settings) -> User
         db.delete(session_row)
         db.commit()
         return None
+    # End the read transaction so the pooled connection is not held while a
+    # slow model call runs (expire_on_commit=False keeps `user` usable).
+    db.commit()
     return user
 
 

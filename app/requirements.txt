@@ -5,3 +5,4 @@ psycopg[binary]==3.3.10
 argon2-cffi==25.1.0
 python-multipart==0.0.34
 boto3==1.44.23
+httpx==0.29.0

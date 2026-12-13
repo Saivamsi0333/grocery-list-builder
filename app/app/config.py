@@ -39,6 +39,7 @@ class Settings:
     vllm_model: str
     vllm_api_key: str
     vllm_timeout_s: float
+    vllm_max_tokens: int
     # Sessions.
     session_secret: str
     session_ttl_hours: int
@@ -123,6 +124,7 @@ def load_settings() -> Settings:
         vllm_model=_require("VLLM_MODEL"),
         vllm_api_key=_secret_setting("VLLM_API_KEY", "VLLM_API_KEY_SECRET_ARN", region),
         vllm_timeout_s=float(env.get("VLLM_TIMEOUT_S", "").strip() or 300),
+        vllm_max_tokens=int(env.get("VLLM_MAX_TOKENS", "").strip() or 1536),
         session_secret=_secret_setting("SESSION_SECRET", "SESSION_SECRET_ARN", region),
         session_ttl_hours=int(env.get("SESSION_TTL_HOURS", "").strip() or 12),
         cookie_secure=_bool("COOKIE_SECURE", False),
