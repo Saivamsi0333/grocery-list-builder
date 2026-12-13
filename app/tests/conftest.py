@@ -27,12 +27,27 @@ ALICE = ("alice", "alice-pass-123")
 BOB = ("bob", "bob-pass-12345")
 VLLM_KEY = "test-vllm-key"
 
-FAKE_MODEL_OUTPUT = """Meat & seafood | chicken breast | 1 | lb | chicken stir-fry
-Produce | garlic | 2 | clove | chicken stir-fry
-Condiments & sauces | soy sauce | 1 | tbsp | chicken stir-fry
-Produce | garlic | 3 | cloves | tomato pasta
-Canned goods | crushed tomatoes | 1 | can | tomato pasta
-Dairy & eggs | eggs | 6 | | breakfast burritos"""
+RECIPES_TEXT = """Chicken stir-fry
+1 lb chicken breast
+2 cloves garlic
+1 tbsp soy sauce
+
+Tomato pasta
+3 cloves garlic, minced
+1 can crushed tomatoes
+
+Breakfast burritos
+6 eggs"""
+
+# What the fake model answers, by the first line of the recipe it is sent.
+FAKE_MODEL_OUTPUT = {
+    "Chicken stir-fry": "Meat & seafood | chicken breast | 1 | lb\n"
+    "Produce | garlic | 2 | clove\n"
+    "Condiments & sauces | soy sauce | 1 | tbsp",
+    "Tomato pasta": "Produce | garlic | 3 | cloves\nCanned goods | crushed tomatoes | 1 | can",
+    "Breakfast burritos": "Dairy & eggs | eggs | 6 |",
+}
+FAKE_DEFAULT_OUTPUT = "Produce | onion | 1 |"
 
 
 def reset_app_state() -> None:
@@ -127,20 +142,23 @@ def fake_vllm() -> list[dict]:
     seen: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
         seen.append(
             {
                 "url": str(request.url),
                 "auth": request.headers.get("authorization"),
-                "body": json.loads(request.content),
+                "body": body,
             }
         )
+        first_line = body["messages"][-1]["content"].splitlines()[0]
+        content = FAKE_MODEL_OUTPUT.get(first_line, FAKE_DEFAULT_OUTPUT)
         return httpx.Response(
             200,
             json={
                 "model": "Qwen/Qwen2.5-1.5B-Instruct",
                 "choices": [
                     {
-                        "message": {"role": "assistant", "content": FAKE_MODEL_OUTPUT},
+                        "message": {"role": "assistant", "content": content},
                         "finish_reason": "stop",
                     }
                 ],

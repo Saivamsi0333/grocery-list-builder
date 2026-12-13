@@ -4,7 +4,7 @@ import httpx
 
 from app import llm
 
-from .conftest import ALICE, VLLM_KEY, login, reset_app_state
+from .conftest import ALICE, RECIPES_TEXT, VLLM_KEY, login, reset_app_state
 
 ITEMS = [
     {
@@ -31,20 +31,39 @@ def save(client, title="Week of Dec 14", items=ITEMS):
 
 
 def test_generate_calls_vllm_with_api_key_and_returns_merged_list(alice_client, fake_vllm):
-    r = alice_client.post("/api/lists/generate", json={"recipes_text": "Chicken stir-fry ..."})
+    r = alice_client.post("/api/lists/generate", json={"recipes_text": RECIPES_TEXT})
     assert r.status_code == 200, r.text
     data = r.json()
-    request = fake_vllm[0]
-    assert request["url"] == "http://vllm.internal:8000/v1/chat/completions"
-    assert request["auth"] == f"Bearer {VLLM_KEY}"
-    assert request["body"]["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
-    assert request["body"]["messages"][-1]["content"] == "Chicken stir-fry ..."
+    assert len(fake_vllm) == 3  # one request per recipe
+    for request in fake_vllm:
+        assert request["url"] == "http://vllm.internal:8000/v1/chat/completions"
+        assert request["auth"] == f"Bearer {VLLM_KEY}"
+        assert request["body"]["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+        assert request["body"]["temperature"] == 0
+    sent = sorted(request["body"]["messages"][-1]["content"] for request in fake_vllm)
+    assert sent[0] == "Breakfast burritos\n6 eggs"
     garlic = next(i for i in data["items"] if i["name"] == "Garlic")
     assert garlic["quantity"] == "5 cloves"
-    assert garlic["sources"] == ["chicken stir-fry", "tomato pasta"]
+    assert garlic["sources"] == ["Chicken stir-fry", "Tomato pasta"]
+    assert [i["aisle"] for i in data["items"]][:2] == ["Produce", "Meat & seafood"]
     assert data["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
-    assert data["prompt_tokens"] == 480 and data["completion_tokens"] == 95
+    assert data["prompt_tokens"] == 3 * 480 and data["completion_tokens"] == 3 * 95
     assert data["latency_ms"] >= 0 and data["truncated"] is False
+
+
+def test_generate_fails_when_one_recipe_request_fails(alice_client):
+    def handler(request):
+        if "Tomato pasta" in request.content.decode():
+            return httpx.Response(500, text="boom")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Produce | onion | 1 |"}}]},
+        )
+
+    llm._transport = httpx.MockTransport(handler)
+    r = alice_client.post("/api/lists/generate", json={"recipes_text": RECIPES_TEXT})
+    assert r.status_code == 502
+    assert "HTTP 500" in r.json()["detail"]
 
 
 def test_generate_requires_sign_in(make_client, fake_vllm):
