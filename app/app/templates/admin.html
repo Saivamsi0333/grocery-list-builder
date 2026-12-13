@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Users · Grocery List Builder{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Users</h1>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Username</th><th>Role</th><th>Created</th><th><span class="muted">Actions</span></th></tr></thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td>{{ u.username }}</td>
+          <td><span class="role {{ u.role }}">{{ u.role }}</span></td>
+          <td>{{ u.created_at.strftime("%b %d, %Y %H:%M") }} UTC</td>
+          <td>{% if u.role == "user" %}<button type="button" class="link danger" data-delete-user="{{ u.id }}" data-username="{{ u.username }}">Delete</button>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<section class="panel">
+  <h2>Create a regular user</h2>
+  <form id="create-user-form" class="row">
+    <label class="grow">Username <input id="new-username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]{3,32}" autocomplete="off"></label>
+    <label class="grow">Password <input id="new-password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+    <button type="submit">Create user</button>
+  </form>
+  <p class="muted small">Usernames: 3 to 32 letters, digits, dots, dashes or underscores. Passwords: at least 8 characters.</p>
+  <p id="error" class="error" role="alert" hidden></p>
+</section>
+{% endblock %}

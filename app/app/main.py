@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from . import admin, auth, lists
+from . import admin, auth, lists, pages
 from .config import get_settings
 from .db import check_db, init_db
 
@@ -29,6 +31,8 @@ app = FastAPI(title="Grocery List Builder", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(lists.router)
+app.include_router(pages.router)
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
 @app.get("/healthz")

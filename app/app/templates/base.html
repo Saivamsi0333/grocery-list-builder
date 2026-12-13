@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Grocery List Builder{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  {% if user %}
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-tile" aria-hidden="true">G</span>Grocery List Builder</a>
+    <nav aria-label="Main">
+      <a href="/" {% if active == "new" %}aria-current="page"{% endif %}>New list</a>
+      <a href="/lists" {% if active == "lists" %}aria-current="page"{% endif %}>My lists</a>
+      {% if user.is_admin %}<a href="/admin" {% if active == "admin" %}aria-current="page"{% endif %}>Users</a>{% endif %}
+      <span class="who">{{ user.username }}{% if user.is_admin %} · admin{% endif %}</span>
+      <form method="post" action="/logout" class="inline">
+        <button type="submit" class="ghost">Log out</button>
+      </form>
+    </nav>
+  </header>
+  {% endif %}
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

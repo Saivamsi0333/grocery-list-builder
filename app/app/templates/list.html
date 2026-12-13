@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ grocery_list.title }} · Grocery List Builder{% endblock %}
+{% block content %}
+<section class="panel shopping" data-list-id="{{ grocery_list.id }}">
+  <div>
+    <h1>{{ grocery_list.title }}</h1>
+    <p class="muted small">
+      Saved {{ grocery_list.created_at.strftime("%b %d, %Y %H:%M") }} UTC{% if grocery_list.model_name %} · {{ grocery_list.model_name }}{% if grocery_list.latency_ms is not none %} · {{ "%.1f"|format(grocery_list.latency_ms / 1000) }} s{% endif %}{% endif %}
+    </p>
+  </div>
+  <div class="progress" aria-hidden="true"><div id="progress-bar"></div></div>
+  <p class="muted small" id="progress-text" role="status">{{ grocery_list["items"] | length }} items</p>
+  <div class="aisles">
+    {% for aisle_num, aisle, items in groups %}
+    <div class="aisle">
+      <div class="aisle-sign"><span class="aisle-num">{{ aisle_num }}</span><h2 class="aisle-name">{{ aisle }}</h2></div>
+      {% for item in items %}
+      <label class="shop-row">
+        <input type="checkbox" data-key="{{ aisle }}|{{ item.name }}">
+        <span class="name">{{ item.name }}{% if item.sources %}<span class="from">{{ item.sources | join(", ") }}</span>{% endif %}</span>
+        {% if item.quantity %}<span class="qty">{{ item.quantity }}</span>{% endif %}
+      </label>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  {% if grocery_list.recipes_text %}
+  <details>
+    <summary>Original recipes</summary>
+    <pre>{{ grocery_list.recipes_text }}</pre>
+  </details>
+  {% endif %}
+</section>
+{% endblock %}

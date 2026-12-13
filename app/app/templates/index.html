@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="panel">
+  <form id="generate-form">
+    <label for="recipes"><h1>What are you cooking this week?</h1></label>
+    <p class="muted">Paste each recipe's ingredients, with the recipe's name on its own line above them.</p>
+    <textarea id="recipes" name="recipes_text" rows="10" maxlength="{{ max_chars }}" required
+      placeholder="Chicken stir-fry&#10;1 lb chicken breast&#10;2 cloves garlic&#10;1 tbsp soy sauce&#10;&#10;Tomato pasta&#10;8 oz spaghetti&#10;3 cloves garlic"></textarea>
+    <div class="row spread">
+      <span class="muted small"><span id="char-count">0</span> of {{ max_chars }} characters</span>
+      <button type="submit" id="generate-btn">Sort into aisles</button>
+    </div>
+  </form>
+  <p id="status" class="muted" role="status" hidden></p>
+  <p id="error" class="error" role="alert" hidden></p>
+</section>
+
+<section class="panel" id="result" hidden>
+  <div>
+    <h2>Your list</h2>
+    <p class="muted small" id="meta"></p>
+  </div>
+  <p class="warning" id="truncated" hidden>The model stopped early, so items at the end may be missing. Try fewer recipes at a time.</p>
+  <p class="muted">Fix anything that looks wrong before you save. Click an item or quantity to edit it.</p>
+  <div class="aisles" id="aisles"></div>
+  <form id="add-form" class="row">
+    <label class="grow">Add an item <input id="add-name" maxlength="100" placeholder="e.g. olive oil"></label>
+    <label>Quantity <input id="add-qty" maxlength="60" size="10"></label>
+    <label>Aisle
+      <select id="add-aisle">{% for aisle in aisles %}<option value="{{ aisle }}">{{ loop.index }} · {{ aisle }}</option>{% endfor %}</select>
+    </label>
+    <button type="submit" class="ghost">Add</button>
+  </form>
+  <form id="save-form" class="row">
+    <label class="grow">List name <input id="title" required maxlength="200" value="{{ default_title }}"></label>
+    <button type="submit" id="save-btn" class="light">Save list</button>
+  </form>
+</section>
+<script id="aisle-order" type="application/json">{{ aisles | list | tojson }}</script>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}My lists · Grocery List Builder{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>My lists</h1>
+  {% if lists %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Items</th><th>Saved</th><th><span class="muted">Actions</span></th></tr></thead>
+      <tbody>
+        {% for l in lists %}
+        <tr>
+          <td><a href="/lists/{{ l.id }}">{{ l.title }}</a></td>
+          <td>{{ l.items | length }}</td>
+          <td>{{ l.created_at.strftime("%b %d, %Y %H:%M") }} UTC</td>
+          <td><button type="button" class="link danger" data-delete-list="{{ l.id }}">Delete</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No saved lists yet. <a href="/">Build one</a>.</p>
+  {% endif %}
+</section>
+{% endblock %}

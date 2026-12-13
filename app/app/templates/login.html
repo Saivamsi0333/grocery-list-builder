@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Grocery List Builder{% endblock %}
+{% block content %}
+<section class="signin">
+  <div class="signin-head">
+    <span class="brand-tile" aria-hidden="true">G</span>
+    <div>
+      <h1>Grocery List Builder</h1>
+      <p>Every recipe. One trip. Aisle by aisle.</p>
+    </div>
+  </div>
+  <form method="post" action="/login">
+    {% if error %}<p class="error" role="alert">Wrong username or password.</p>{% endif %}
+    <label>Username <input name="username" autocomplete="username" required autofocus></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+    <p class="muted small">Accounts are set up by your admin.</p>
+  </form>
+</section>
+{% endblock %}
