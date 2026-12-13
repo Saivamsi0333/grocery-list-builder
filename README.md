@@ -4,7 +4,7 @@ Paste a week of recipes and get one merged grocery list, grouped by store aisle 
 
 Final project for CSC/DA/AI 410/510, Fall 2026.
 
-> **Status:** planning + infrastructure. The CloudFormation templates in `infra/` are written; the FastAPI app (`app/`) is the next step. Sections marked _TODO_ are filled in as the prototype is built and tested.
+> **Status:** infrastructure (`infra/`) and the FastAPI app (`app/`) are written and tested locally. Section 5 records the checks run on the deployed system.
 
 ---
 
@@ -24,7 +24,7 @@ Turn five to seven recipes into one shopping list they can take to the store.
 
 ### One example
 1. The user signs in and pastes three recipes: *chicken stir-fry* (1 lb chicken breast, 2 cloves garlic, 1 tbsp soy sauce, 1 red bell pepper, 1 cup rice), *tomato pasta* (8 oz spaghetti, 3 cloves garlic, 1 can crushed tomatoes, 1 onion), and *breakfast burritos* (6 eggs, 4 tortillas, 1 cup shredded cheddar, 1 red bell pepper).
-2. The app sends the text to the model with a prompt that asks for JSON: each ingredient normalized, quantities merged, and an aisle assigned.
+2. The app splits the text into recipes and sends each one to the model, which returns one line per ingredient (`aisle | item | quantity | unit`) with the name normalized and an aisle suggested. The app then merges duplicates and adds up quantities in code, converting units of the same kind (see [How the model is used](#how-the-model-is-used)).
 3. The app shows the result:
 
    | Aisle | Item | Qty | From |
@@ -32,16 +32,16 @@ Turn five to seven recipes into one shopping list they can take to the store.
    | Produce | Garlic | 5 cloves | stir-fry, pasta |
    | Produce | Red bell pepper | 2 | stir-fry, burritos |
    | Produce | Onion | 1 | pasta |
-   | Meat | Chicken breast | 1 lb | stir-fry |
+   | Meat & seafood | Chicken breast | 1 lb | stir-fry |
    | Dairy & eggs | Eggs | 6 | burritos |
    | Dairy & eggs | Shredded cheddar | 1 cup | burritos |
    | Pasta, rice & grains | Spaghetti | 8 oz | pasta |
    | Pasta, rice & grains | Rice | 1 cup | stir-fry |
    | Canned goods | Crushed tomatoes | 1 can | pasta |
-   | International | Soy sauce | 1 tbsp | stir-fry |
    | Bakery | Tortillas | 4 | burritos |
+   | Condiments & sauces | Soy sauce | 1 tbsp | stir-fry |
 
-4. The user edits anything that looks wrong, names the list "Week of Dec 14", and saves it. Next week they sign in, open it, and shop aisle by aisle.
+4. The user edits anything that looks wrong, names the list "Week of Dec 14", and saves it. In the store they open it on their phone and tick items off aisle by aisle.
 
 ### Cloud resources the workflow depends on
 
@@ -84,23 +84,39 @@ Browser ──HTTP :80──▶ Internet gateway ──▶ App host EC2 (public 
 
 **Cost note:** to stay inside the free tier there is no NAT gateway (about $32/month). The app host also acts as a NAT instance (`SourceDestCheck: false` plus iptables masquerade) so the vLLM host can pull the Docker image and model weights.
 
-### Planned data model
+### Data model
 
-- `users(id, username UNIQUE, password_hash, role CHECK (role IN ('admin','user')), created_at)`
-- `sessions(id, user_id → users ON DELETE CASCADE, token_hash, created_at, expires_at)`. Server-side sessions mean deleting a user immediately kills their existing sessions.
+- `users(id, username UNIQUE, password_hash, role CHECK (role IN ('admin','user')), created_at)`. Passwords are hashed with Argon2id.
+- `sessions(id, user_id → users ON DELETE CASCADE, token_hash UNIQUE, created_at, expires_at)`. The browser holds a random token in an HttpOnly cookie, and the database stores only its HMAC-SHA256. Every request looks the session up, so logging out (deleting the row) or deleting the user (cascade) ends access at once. Sessions expire after 12 hours.
 - `grocery_lists(id, owner_id → users ON DELETE CASCADE, title, recipes_text, items JSONB, model_name, latency_ms, created_at)`
 
-### Planned API
+### API
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET/POST | `/login` | none | Username + password sign-in (bcrypt/argon2 hash check) |
+| POST | `/login` (form), `/api/login` (JSON) | none | Username + password sign-in, sets the session cookie |
 | POST | `/logout` | session | Deletes the server-side session |
-| POST | `/api/lists/generate` | session | Sends recipes to vLLM and returns the merged list |
-| POST | `/api/lists` | session | Saves a list owned by the caller |
+| GET | `/api/me` | session | The signed-in user and role |
+| POST | `/api/lists/generate` | session | Sends recipes to vLLM and returns the merged list (not saved yet) |
+| POST | `/api/lists` | session | Saves a list. The owner always comes from the session, never the request. |
 | GET | `/api/lists`, `/api/lists/{id}` | session | Lists or reads saved lists. Returns 404 unless `owner_id` = caller. |
-| POST | `/api/admin/users` | session + **admin** | Creates a regular user |
-| DELETE | `/api/admin/users/{id}` | session + **admin** | Deletes a user (cascades sessions and lists) |
+| DELETE | `/api/lists/{id}` | session | Deletes one of the caller's lists |
+| GET, POST | `/api/admin/users` | session + **admin** | Lists users, creates a regular user (403 for anyone else) |
+| DELETE | `/api/admin/users/{id}` | session + **admin** | Deletes a regular user (cascades sessions and lists) |
+| GET | `/healthz` | none | App and database health, used by the Docker health check |
+
+Web pages: `/login`, `/` (new list), `/lists`, `/lists/{id}` (shopping view), `/admin` (admins only).
+
+### How the model is used
+
+The model is Qwen2.5-1.5B-Instruct on a CPU-only vLLM host, so the app keeps its job small and does everything else in code:
+
+1. **Split.** Python splits the pasted text into recipes: a title line followed by ingredient lines, or one `Title: a, b, c` line per recipe.
+2. **Ask.** Each recipe goes to `/v1/chat/completions` in its own request (up to 4 at a time, which vLLM batches), with a short system prompt, one worked example, `temperature 0`, and the vLLM API key. The model answers with one line per ingredient, `aisle | item | quantity | unit`, which needs about half the output tokens of JSON.
+3. **Check.** Python reads the lines, normalizes units, drops a unit the recipe never mentions, and puts common items in their aisle from a keyword table. The model's aisle is used only for items the table does not know.
+4. **Merge.** Python merges duplicate items and adds up quantities, converting tablespoons to cups or ounces to pounds where needed. A small model is unreliable at arithmetic, and code is not.
+
+The first version sent the whole week in one request. Tested on the real model, it dropped about half the ingredients. One request per recipe fixed that (see the commit history and section 5).
 
 ---
 
@@ -115,7 +131,12 @@ infra/
   deploy.sh            deploys the three stacks in order
   teardown.sh          deletes them in reverse order
 docs/architecture.png  exported architecture diagram
-app/                   FastAPI app, Dockerfile, docker-compose.yml   (TODO)
+app/
+  app/                 FastAPI package: config, db, models, auth, admin, llm, lists, pages,
+                       create_admin, templates/, static/
+  tests/               pytest suite (SQLite by default, PostgreSQL with TEST_DATABASE_URL)
+  scripts/             check_deployment.py: runs the section 5 checks against the live app
+  Dockerfile, docker-compose.yml, requirements.txt, requirements-dev.txt
 ```
 
 ---
@@ -155,13 +176,15 @@ curl -s -H "Authorization: Bearer $KEY" $VLLM_BASE_URL/models
 ```
 To see logs on the vLLM host: `aws ssm start-session --target <VllmInstanceId>`, then `sudo docker logs -f vllm`.
 
-### 4.3 Application _(TODO once `app/` exists)_
+### 4.3 Application
 ```bash
-# on the app host (SSM session)
+# on the app host (SSM session; it starts in /usr/bin, so go home first)
+cd ~
 git clone https://github.com/Saivamsi0333/grocery-list-builder.git && cd grocery-list-builder/app
 sudo docker compose --env-file /etc/grocery/app.env up -d --build
 ```
-The app reads only ARNs from `/etc/grocery/app.env` and fetches the secret values at startup using the instance role.
+The CloudFormation user data installs Docker, the compose plugin and git and writes `/etc/grocery/app.env`, but it does not fetch or start the app. The image is built on the app host from the cloned code. To deploy a newer commit later: `cd ~/grocery-list-builder && git pull && cd app && sudo docker compose --env-file /etc/grocery/app.env up -d --build`.
+The app reads only ARNs from `/etc/grocery/app.env` and fetches the secret values at startup using the instance role. Check it with `curl -s localhost/healthz` (expects `{"status":"ok","database":"ok"}`), and see logs with `sudo docker compose logs -f app`. Then open `AppUrl` in a browser.
 
 ### 4.4 Create the first admin (one-time)
 ```bash
@@ -169,7 +192,16 @@ sudo docker compose exec app python -m app.create_admin
 # prompts for username + password; exits with a message if an admin already exists
 ```
 
-### 4.5 Shut down (stop charges)
+### 4.5 Run the tests (on your own computer)
+```bash
+cd app
+python -m venv .venv && source .venv/bin/activate   # Windows Git Bash: source .venv/Scripts/activate
+pip install -r requirements-dev.txt
+ruff check . && pytest
+```
+The tests use SQLite and a fake model server, so they need no AWS access. Set `TEST_DATABASE_URL=postgresql+psycopg://user:pass@localhost/test` to run them against PostgreSQL.
+
+### 4.6 Shut down (stop charges)
 ```bash
 ./infra/teardown.sh grocery us-east-1
 ```
@@ -180,7 +212,13 @@ Within free-tier credits: EC2 `t3.micro` and `m7i-flex.large`, RDS `db.t4g.micro
 
 ---
 
-## 5. Verification plan and results _(TODO: fill in from the deployed system)_
+## 5. Verification plan and results
+
+Run from your own computer once the app is up (it asks for the admin password and pauses for the restart in check 4):
+```bash
+pip install httpx
+python app/scripts/check_deployment.py http://<AppUrl> --vllm-ip <vLLM private IP> --db-host <RDS endpoint> --load 20
+```
 
 | # | Check | Expected | Result |
 |---|---|---|---|
@@ -189,11 +227,11 @@ Within free-tier credits: EC2 `t3.micro` and `m7i-flex.large`, RDS `db.t4g.micro
 | 3 | `alice` logs out, then submits recipes | 401, redirected to login | |
 | 4 | Restart the app (`docker compose restart`), then `alice` signs in and opens the saved list | list returned | |
 | 5 | `alice` calls `POST /api/admin/users` | 403, no row added | |
-| 6 | Admin deletes `alice`. Her old session requests the list. | 401 | |
+| 6 | Admin deletes `alice`. Both of her signed-in sessions request the list. | 401 for both | |
 | 7 | Fresh login with `alice`'s credentials | fails | |
 | 8 | `curl` to the vLLM private IP and the RDS endpoint from outside the VPC | times out | |
 
-**Operational measurement:** for one traced request, record the model name, prompt and completion tokens, and the elapsed time from the app sending `/v1/chat/completions` to receiving the full response (logged as `latency_ms`). _TODO_
+**Operational measurement:** for one traced request, record the model name, prompt and completion tokens, and the elapsed time from the app sending `/v1/chat/completions` to receiving the full response. The app logs one `vllm request ... latency_ms=` line per recipe and one `generated list ... latency_ms=` line for the whole list (`sudo docker compose logs app | grep latency_ms`). _TODO: paste the numbers from the deployed run._
 
 **Design decision:** _TODO._ Hypothesis to test: with 20 times the concurrent requests, the CPU-only vLLM host (2 vCPUs) will saturate first, long before the app host or `db.t4g.micro`. Measure this with a small concurrent load test.
 
@@ -204,10 +242,10 @@ Within free-tier credits: EC2 `t3.micro` and `m7i-flex.large`, RDS `db.t4g.micro
 - [x] README proposal: user, problem, example, cloud resources and why
 - [x] Architecture sketch with component locations and reachable endpoints
 - [x] Infrastructure as code (CloudFormation)
-- [ ] Web frontend, FastAPI backend, PostgreSQL schema
-- [ ] Admin bootstrap command (`python -m app.create_admin`)
-- [ ] Server-enforced admin role, sessions, logout, ownership checks
-- [ ] vLLM integration via the OpenAI-compatible endpoint
+- [x] Web frontend, FastAPI backend, PostgreSQL schema
+- [x] Admin bootstrap command (`python -m app.create_admin`)
+- [x] Server-enforced admin role, sessions, logout, ownership checks
+- [x] vLLM integration via the OpenAI-compatible endpoint
 - [ ] Deployment checks and latency measurement recorded above
 - [ ] Design-decision write-up with evidence
 - [ ] Five-minute video
@@ -217,4 +255,4 @@ Within free-tier credits: EC2 `t3.micro` and `m7i-flex.large`, RDS `db.t4g.micro
 
 ## 7. AI use disclosure
 
-This project uses AI tools during development. Claude (Anthropic) helped draft this README, design the AWS architecture, draw the architecture diagram in Lucidchart, and write the CloudFormation templates. All AI-generated content is reviewed, tested on the deployed system, and edited by the author. Further AI use will be listed here as the project continues.
+This project uses AI tools during development. Claude (Anthropic) helped draft this README, design the AWS architecture, draw the architecture diagram in Lucidchart, write the CloudFormation templates, and write the FastAPI application, its tests and the deployment check script. Claude also produced three UI design options, from which the author picked the "aisle signs" design. All AI-generated content is reviewed, tested on the deployed system, and edited by the author.
