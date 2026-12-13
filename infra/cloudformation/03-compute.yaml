@@ -39,8 +39,8 @@ Parameters:
     Default: 4096
   KvCacheGiB:
     Type: Number
-    Default: 2
-    Description: VLLM_CPU_KVCACHE_SPACE in GiB.
+    Default: 1
+    Description: VLLM_CPU_KVCACHE_SPACE in GiB. 1 GiB holds about 37,000 tokens; 2 GiB does not fit next to the model on an 8 GiB host.
 
 Resources:
   # ---------- IAM ----------
@@ -224,6 +224,14 @@ Resources:
               dnf install -y docker
               systemctl enable --now docker
 
+              # 4 GiB swap: without it a memory spike at the end of vLLM startup
+              # freezes the 8 GiB host instead of slowing it down.
+              fallocate -l 4G /swapfile
+              chmod 600 /swapfile
+              mkswap /swapfile
+              swapon /swapfile
+              echo '/swapfile none swap sw 0 0' >> /etc/fstab
+
               API_KEY=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
                 --secret-id "${VllmKeyArn}" --query SecretString --output text)
               install -m 600 /dev/null /etc/vllm.env
@@ -241,7 +249,7 @@ Resources:
                 -p 8000:8000 \
                 ${VllmImage} \
                 --model ${ModelId} --served-model-name ${ModelId} \
-                --dtype bfloat16 --max-model-len ${MaxModelLen}
+                --dtype bfloat16 --max-model-len ${MaxModelLen} --enforce-eager
             - VllmKeyArn: !ImportValue {"Fn::Sub": "${ProjectName}-VllmKeyArn"}
 
 Outputs:

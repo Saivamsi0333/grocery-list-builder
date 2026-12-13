@@ -160,7 +160,7 @@ Useful parameter overrides (edit `deploy.sh` or run `aws cloudformation deploy .
 | compute | `ModelId` | `Qwen/Qwen2.5-1.5B-Instruct` |
 | compute | `VllmImage` | `vllm/vllm-openai-cpu:latest` (pin a tag once it works) |
 | compute | `VllmInstanceType` | `m7i-flex.large` |
-| compute | `MaxModelLen` / `KvCacheGiB` | `4096` / `2` |
+| compute | `MaxModelLen` / `KvCacheGiB` | `4096` / `1` |
 | database | `DBInstanceClass` | `db.t4g.micro` |
 
 No secrets are passed as parameters. RDS generates the DB password and Secrets Manager stores it, and the vLLM API key and session key are generated secrets too.
