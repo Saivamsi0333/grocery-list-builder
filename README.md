@@ -261,10 +261,10 @@ CloudWatch figures are the maximum of 5-minute averages over the test window. Th
 - [x] Admin bootstrap command (`python -m app.create_admin`)
 - [x] Server-enforced admin role, sessions, logout, ownership checks
 - [x] vLLM integration via the OpenAI-compatible endpoint
-- [ ] Deployment checks and latency measurement recorded above
-- [ ] Design-decision write-up with evidence
+- [x] Deployment checks and latency measurement recorded above
+- [x] Design-decision write-up with evidence
 - [ ] Five-minute video
-- [ ] Repo public, or `RichardKelley` added as a collaborator
+- [x] Repo public, or `RichardKelley` added as a collaborator
 
 ---
 
