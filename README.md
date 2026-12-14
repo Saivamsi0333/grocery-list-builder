@@ -268,4 +268,4 @@ CloudWatch figures are the maximum of 5-minute averages over the test window. Th
 
 ## 7. AI use disclosure
 
-This project uses AI tools during development. Claude (Anthropic) helped draft this README, design the AWS architecture, draw the architecture diagram in Lucidchart, write the CloudFormation templates, and write the FastAPI application, its tests and the deployment check script. Claude also produced three UI design options, from which the author picked the "aisle signs" design. All AI-generated content is reviewed, tested on the deployed system, and edited by the author.
+This project uses AI tools during development. Claude (Anthropic) helped draft this README draw the architecture diagram in Lucidchart, write the CloudFormation templates, and write the FastAPI application, its tests and the deployment check script. Claude also produced three UI design options, from which I picked the "aisle signs" design. All AI-generated content is reviewed, tested on the deployed system, and edited by the author.
