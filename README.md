@@ -248,6 +248,8 @@ Results from the deployed system on 2026-12-14 (00:20 UTC), with the script's th
 
 CloudWatch figures are the maximum of 5-minute averages over the test window. The hypothesis held: the app host and the database stayed near idle, and the vLLM host did all the work. Its 54.7% is one of the two vCPUs fully busy, because vLLM's CPU backend reserves one core and runs the model on the other (its startup log shows `core ids=[1]`). Twenty one-recipe lists sent at once all finished in 39.2 s, only about 7 s longer than a single three-recipe list took on its own (32.2 s in check 2), because vLLM batched the 20 requests together instead of running them one after another. That is why the app sends one request per recipe in parallel instead of queuing them, and why scaling this design means a larger or second vLLM host, not a larger app host or database.
 
+**Known limitation: no HTTPS.** The app is served over plain HTTP on the app host's public IP, so passwords and the session cookie travel unencrypted between the browser and the server. The cookie is `HttpOnly` and `SameSite=Lax`, but it is only marked `Secure` when `COOKIE_SECURE=true`, which needs HTTPS. The assignment does not require HTTPS, so the prototype leaves it out. A free way to add it: point a free hostname at the public IP (for example `<ip>.sslip.io` or a DuckDNS name), run Caddy in front of the app so it gets a Let's Encrypt certificate and redirects HTTP to HTTPS, open port 443 in the app security group, and set `COOKIE_SECURE=true`. AWS Certificate Manager certificates only attach to a load balancer or CloudFront, which would add cost to an otherwise free-tier design.
+
 ---
 
 ## 6. Deliverables checklist (from the assignment)
