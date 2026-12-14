@@ -138,6 +138,11 @@ Resources:
               curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64" \
                 -o /usr/local/lib/docker/cli-plugins/docker-compose
               chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+              # compose build needs buildx 0.17+, which the Amazon Linux docker package lacks.
+              BUILDX_TAG=$(curl -fsSL https://api.github.com/repos/docker/buildx/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+              curl -fsSL "https://github.com/docker/buildx/releases/download/$BUILDX_TAG/buildx-$BUILDX_TAG.linux-amd64" \
+                -o /usr/local/lib/docker/cli-plugins/docker-buildx
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
               # Docker sets FORWARD policy to DROP; keep NAT forwarding working.
               mkdir -p /etc/systemd/system/docker.service.d
               cat > /etc/systemd/system/docker.service.d/nat.conf <<EOT
