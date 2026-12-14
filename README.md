@@ -220,20 +220,33 @@ pip install httpx
 python app/scripts/check_deployment.py http://<AppUrl> --vllm-ip <vLLM private IP> --db-host <RDS endpoint> --load 20
 ```
 
+Results from the deployed system on 2026-12-14 (00:20 UTC), with the script's throwaway regular user `check35c350` in the role of `alice`:
+
 | # | Check | Expected | Result |
 |---|---|---|---|
-| 1 | Admin signs in and creates regular user `alice` | 201, user exists | |
-| 2 | `alice` signs in from a separate browser session, generates and saves a list | list saved with `owner_id` = alice | |
-| 3 | `alice` logs out, then submits recipes | 401, redirected to login | |
-| 4 | Restart the app (`docker compose restart`), then `alice` signs in and opens the saved list | list returned | |
-| 5 | `alice` calls `POST /api/admin/users` | 403, no row added | |
-| 6 | Admin deletes `alice`. Both of her signed-in sessions request the list. | 401 for both | |
-| 7 | Fresh login with `alice`'s credentials | fails | |
-| 8 | `curl` to the vLLM private IP and the RDS endpoint from outside the VPC | times out | |
+| 1 | Admin signs in and creates regular user `alice` | 201, user exists | PASS: HTTP 201, user listed |
+| 2 | `alice` signs in from a separate browser session, generates and saves a list | list saved with `owner_id` = alice | PASS: 11 items, saved as list 2 (HTTP 201) |
+| 3 | `alice` logs out, then submits recipes | 401, redirected to login | PASS: API HTTP 401; page HTTP 303 to `/login` |
+| 4 | Restart the app (`docker compose restart`), then `alice` signs in and opens the saved list | list returned | PASS: HTTP 200, 11 items |
+| 5 | `alice` calls `POST /api/admin/users` | 403, no row added | PASS: HTTP 403, no user added |
+| 6 | Admin deletes `alice`. Both of her signed-in sessions request the list. | 401 for both | PASS: before [200, 200], delete HTTP 204, after [401, 401] |
+| 7 | Fresh login with `alice`'s credentials | fails | PASS: HTTP 401 |
+| 8 | `curl` to the vLLM private IP and the RDS endpoint from outside the VPC | times out | PASS: both timed out |
 
-**Operational measurement:** for one traced request, record the model name, prompt and completion tokens, and the elapsed time from the app sending `/v1/chat/completions` to receiving the full response. The app logs one `vllm request ... latency_ms=` line per recipe and one `generated list ... latency_ms=` line for the whole list (`sudo docker compose logs app | grep latency_ms`). _TODO: paste the numbers from the deployed run._
+**Operational measurement** (check 2's request: 3 recipes, 11 items): model `Qwen/Qwen2.5-1.5B-Instruct`, 1,055 prompt tokens and 162 completion tokens, `latency_ms` = 32,218 (first `/v1/chat/completions` request sent to last response received). The browser-side round trip was 32,372 ms, so the app, database and network add about 0.15 s; almost all of the time is the model on CPU. Per-request lines: `sudo docker compose logs app | grep 'vllm request'`.
 
-**Design decision:** _TODO._ Hypothesis to test: with 20 times the concurrent requests, the CPU-only vLLM host (2 vCPUs) will saturate first, long before the app host or `db.t4g.micro`. Measure this with a small concurrent load test.
+**Design decision: let vLLM batch, keep the app host small.** The hypothesis was that at 20 times the load the CPU-only vLLM host would saturate first, long before the app host or `db.t4g.micro`. A load test sent 20 list requests at once (one recipe each, `check_deployment.py --load 20`):
+
+| | Result |
+|---|---|
+| Requests succeeded | 20 of 20 |
+| Wall time for all 20 | 39.2 s |
+| Per request (min / median / max) | 37.7 s / 39.1 s / 39.2 s |
+| Peak CPU, vLLM host (m7i-flex.large, 2 vCPUs) | 54.7% |
+| Peak CPU, app host (t3.micro) | 4.9% |
+| Peak CPU, database (db.t4g.micro) | 5.3% |
+
+CloudWatch figures are the maximum of 5-minute averages over the test window. The hypothesis held: the app host and the database stayed near idle, and the vLLM host did all the work. Its 54.7% is one of the two vCPUs fully busy, because vLLM's CPU backend reserves one core and runs the model on the other (its startup log shows `core ids=[1]`). Twenty one-recipe lists sent at once all finished in 39.2 s, only about 7 s longer than a single three-recipe list took on its own (32.2 s in check 2), because vLLM batched the 20 requests together instead of running them one after another. That is why the app sends one request per recipe in parallel instead of queuing them, and why scaling this design means a larger or second vLLM host, not a larger app host or database.
 
 ---
 
